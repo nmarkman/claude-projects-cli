@@ -121,7 +121,7 @@ def update_project(
 @handle_errors
 def delete_project(
     project_id: str = typer.Argument(help="Project UUID"),
-    confirm: bool = typer.Option(False, "--confirm", "-y", help="Skip confirmation"),
+    confirm: bool = typer.Option(False, "--confirm", "-y", help="Skip the prompt. Required for non-interactive/agent use (no TTY)."),
     json_mode: bool = typer.Option(False, "--json", "-j", help="JSON output"),
 ):
     """Delete a project."""

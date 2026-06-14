@@ -12,9 +12,22 @@ import typer
 from claude_project import exceptions
 from claude_project.exceptions import CLIError
 
+_AGENT_NOTES = """
+Agent / scripting notes:
+
+--json/-j is on every command. JSON goes to stdout, Rich UI to stderr, so `... --json | jq` is always safe.
+
+In --json mode errors are JSON too: {"error": "...", "code": N} on stdout.
+
+Exit codes: 0 ok | 2 auth | 3 not-found | 4 rate-limited | 5 api-error
+
+Non-interactive: `projects delete` requires --confirm/-y when stdin is not a TTY.
+"""
+
 app = typer.Typer(
     name="claude-project",
     help="CLI for managing Claude.ai Projects.",
+    epilog=_AGENT_NOTES,
     no_args_is_help=True,
 )
 

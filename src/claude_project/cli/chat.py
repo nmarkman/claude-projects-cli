@@ -106,7 +106,12 @@ def send(
     model: str = typer.Option("claude-sonnet-4-6", help="Model to use"),
     json_mode: bool = typer.Option(False, "--json", "-j", help="JSON output"),
 ):
-    """Send a message or start an interactive chat."""
+    """Send a message or start an interactive chat.
+
+    One-shot mode creates a throwaway conversation, streams the reply, then
+    deletes it (no persistence between calls). --json returns
+    {response, conversation_id, model}.
+    """
     if interactive:
         asyncio.run(_interactive(project_id, model, json_mode))
         return
