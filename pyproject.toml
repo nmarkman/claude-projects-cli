@@ -19,6 +19,7 @@ dependencies = [
 
 [project.optional-dependencies]
 browser = ["playwright>=1.40"]
+dev = ["pytest>=8"]
 
 [project.scripts]
 claude-project = "claude_project.cli:entry"

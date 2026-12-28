@@ -19,10 +19,21 @@ def _require(data: dict, key: str) -> str:
 class Organization:
     uuid: str
     name: str
+    # None when the API does not report capabilities
+    capabilities: list[str] | None = None
 
     @classmethod
     def from_api(cls, data: dict) -> Organization:
-        return cls(uuid=_require(data, "uuid"), name=data.get("name", ""))
+        return cls(
+            uuid=_require(data, "uuid"),
+            name=data.get("name", "") or "",
+            capabilities=data.get("capabilities"),
+        )
+
+    @property
+    def can_chat(self) -> bool:
+        """False for API-only organizations, which hold no conversations."""
+        return self.capabilities is None or "chat" in self.capabilities
 
 
 @dataclass
@@ -97,15 +108,20 @@ class Conversation:
     project_uuid: str = ""
     model: str = ""
     created_at: str = ""
+    updated_at: str = ""
+    project_name: str = ""
 
     @classmethod
     def from_api(cls, data: dict) -> Conversation:
+        project = data.get("project") or {}
         return cls(
             uuid=_require(data, "uuid"),
             name=data.get("name", "") or "",
-            project_uuid=data.get("project_uuid", "") or "",
+            project_uuid=data.get("project_uuid") or project.get("uuid") or "",
             model=data.get("model", "") or "",
-            created_at=data.get("created_at", ""),
+            created_at=data.get("created_at", "") or "",
+            updated_at=data.get("updated_at", "") or "",
+            project_name=project.get("name") or "",
         )
 
     def to_dict(self) -> dict:
@@ -113,6 +129,8 @@ class Conversation:
             "uuid": self.uuid,
             "name": self.name,
             "project_uuid": self.project_uuid,
+            "project_name": self.project_name,
             "model": self.model,
             "created_at": self.created_at,
+            "updated_at": self.updated_at,
         }

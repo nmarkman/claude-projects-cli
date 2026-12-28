@@ -1,6 +1,6 @@
 # claude-project
 
-CLI for managing [Claude.ai](https://claude.ai) Projects from the terminal — list projects, upload knowledge files, update instructions, and chat within project scope. Built for both human use and agent/script automation.
+CLI for managing [Claude.ai](https://claude.ai) Projects from the terminal — list projects, upload knowledge files, update instructions, chat within project scope, and export all your conversations with their artifacts. Built for both human use and agent/script automation.
 
 ## Install
 
@@ -114,6 +114,43 @@ claude-project chat send <project-uuid> -i
 claude-project chat send <project-uuid> "question" --model claude-sonnet-4-6
 ```
 
+### Conversations
+
+These commands cover every conversation, inside a project or not, in all organizations of your account.
+
+```bash
+claude-project conversations list                      # all conversations
+claude-project conversations list --no-project         # only those outside any project
+claude-project conversations get <uuid> --markdown     # one conversation, to stdout
+claude-project conversations export                    # everything, to ./claude-export
+claude-project conversations export -o ~/backup --project <project-uuid>
+```
+
+`list` and `export` accept `--org <uuid>`, `--project <uuid>` or `--no-project`, and `--limit N`.
+
+`export` writes one folder per conversation:
+
+```
+claude-export/
+  manifest.json
+  <organization>/<project or _no-project>/<date>-<title>-<id>/
+    conversation.json        # full data from the API, all branches
+    conversation.md          # readable transcript of the active branch
+    artifacts/
+      report.md              # final version
+      versions/report.v1.md  # every version
+```
+
+Run it again on the same folder to fetch only new or updated conversations, or to resume after an interruption. `--force` exports everything again. Nothing is ever deleted from the folder, even if a conversation is deleted online.
+
+Limits:
+
+- Files that Claude made by running code can be downloaded only while claude.ai keeps them. The summary lists those that are missing.
+- Your own binary uploads (images, PDFs) and artifacts that are not part of a conversation are not exported.
+- This uses the internal claude.ai API, which is undocumented and can change. Anthropic's terms may restrict automated access. The official alternative is the data export in the claude.ai settings.
+
+The export contains your private conversations in plain text. Store it accordingly.
+
 ## JSON Mode
 
 Every command supports `--json` / `-j` for structured output:
@@ -139,6 +176,7 @@ In JSON mode:
 | Code | Meaning |
 |------|---------|
 | `0` | Success |
+| `1` | Other error, or some conversations failed to export |
 | `2` | Auth error (not logged in, expired session) |
 | `3` | Not found |
 | `4` | Rate limited |
@@ -163,6 +201,12 @@ claude-project projects delete <uuid> --confirm --json
 
 # Pipe content from another command
 pbpaste | claude-project docs add <project-uuid> --name "clipboard.md"
+```
+
+## Development
+
+```bash
+uv run --extra dev pytest
 ```
 
 ## Requirements

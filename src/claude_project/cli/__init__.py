@@ -19,7 +19,7 @@ Agent / scripting notes:
 
 In --json mode errors are JSON too: {"error": "...", "code": N} on stdout.
 
-Exit codes: 0 ok | 2 auth | 3 not-found | 4 rate-limited | 5 api-error
+Exit codes: 0 ok | 1 other error, or some conversations failed to export | 2 auth | 3 not-found | 4 rate-limited | 5 api-error
 
 Non-interactive: `projects delete` requires --confirm/-y when stdin is not a TTY.
 """
@@ -78,6 +78,7 @@ def handle_errors(func):
 def _setup():
     from claude_project.cli.auth import app as auth_app
     from claude_project.cli.chat import app as chat_app
+    from claude_project.cli.conversations import app as conversations_app
     from claude_project.cli.docs import app as docs_app
     from claude_project.cli.projects import app as projects_app
 
@@ -85,6 +86,7 @@ def _setup():
     app.add_typer(projects_app, name="projects")
     app.add_typer(docs_app, name="docs")
     app.add_typer(chat_app, name="chat")
+    app.add_typer(conversations_app, name="conversations")
 
 
 _setup()

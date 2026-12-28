@@ -2,20 +2,34 @@
 
 from __future__ import annotations
 
+import asyncio
 import time
-from typing import AsyncIterator
+from typing import Any, AsyncIterator
 
 import httpx
 
 from claude_project.auth.config import get_org_id, get_session_key, save_config, load_config
 from claude_project.client.sse import parse_sse_stream
-from claude_project.exceptions import APIError, AuthError, NotFoundError, RateLimitError
-from claude_project.models import Conversation, Document, Project
+from claude_project.exceptions import (
+    AccessDeniedError,
+    APIError,
+    AuthError,
+    NetworkError,
+    NotFoundError,
+    RateLimitError,
+)
+from claude_project.models import Conversation, Document, Organization, Project
 
 BASE_URL = "https://claude.ai"
 
 # Fields the API accepts for project updates
 _PROJECT_UPDATE_FIELDS = {"name", "description", "prompt_template", "is_private", "is_starred"}
+
+_CONVERSATION_PAGE_SIZE = 100
+
+# Retry policy for bulk reads
+_MAX_ATTEMPTS = 5
+_MAX_RETRY_WAIT = 120.0
 
 
 def _detect_timezone() -> str:
@@ -38,13 +52,20 @@ def _detect_timezone() -> str:
 class ClaudeAPIClient:
     """Async context manager for Claude.ai API calls."""
 
-    def __init__(self, session_key: str | None = None, org_id: str | None = None):
+    def __init__(
+        self,
+        session_key: str | None = None,
+        org_id: str | None = None,
+        transport: httpx.AsyncBaseTransport | None = None,
+    ):
         self._session_key = session_key or get_session_key()
         if not self._session_key:
             raise AuthError("Not logged in. Run: claude-project auth login")
         self._org_id = org_id or get_org_id()
         self._timezone = _detect_timezone()
         self._client: httpx.AsyncClient | None = None
+        self._transport = transport
+        self._sleep = asyncio.sleep
 
     async def __aenter__(self) -> ClaudeAPIClient:
         self._client = httpx.AsyncClient(
@@ -63,6 +84,7 @@ class ClaudeAPIClient:
             },
             timeout=60.0,
             follow_redirects=True,
+            transport=self._transport,
         )
         if not self._org_id:
             await self._detect_org()
@@ -79,7 +101,8 @@ class ClaudeAPIClient:
         if streamed:
             await resp.aread()
         if resp.status_code in (401, 403):
-            raise AuthError("Session expired or invalid. Run: claude-project auth login")
+            error = AccessDeniedError if resp.status_code == 403 else AuthError
+            raise error("Session expired or invalid. Run: claude-project auth login")
         if resp.status_code == 404:
             raise NotFoundError(f"Resource not found: {resp.url}")
         if resp.status_code == 413:
@@ -100,10 +123,44 @@ class ClaudeAPIClient:
             detail = resp.json().get("error", {}).get("message", resp.text)
         except Exception:
             detail = resp.text
-        raise APIError(f"API error {resp.status_code}: {detail}")
+        raise APIError(f"API error {resp.status_code}: {detail}", status=resp.status_code)
 
-    def _org_url(self, path: str) -> str:
-        return f"/api/organizations/{self._org_id}/{path}"
+    def _org_url(self, path: str, org_id: str | None = None) -> str:
+        return f"/api/organizations/{org_id or self._org_id}/{path}"
+
+    async def _get(self, url: str, params: dict | None = None) -> httpx.Response:
+        """GET with bounded retries on rate limits, server and network errors."""
+        for attempt in range(1, _MAX_ATTEMPTS + 1):
+            last = attempt == _MAX_ATTEMPTS
+            wait = 2.0**attempt
+            try:
+                resp = await self._client.get(url, params=params)
+            except httpx.ConnectError as e:
+                if last:
+                    raise NetworkError(f"Could not reach claude.ai: {e}") from e
+            except httpx.TransportError as e:
+                if last:
+                    raise APIError(f"Request failed: {type(e).__name__} {e}") from e
+            else:
+                if resp.status_code == 429:
+                    try:
+                        wait = max(float(resp.headers.get("retry-after", "")), 1.0)
+                    except ValueError:
+                        pass
+                    # A longer wait is a usage limit: let the user come back later.
+                    last = last or wait > _MAX_RETRY_WAIT
+                if last or (resp.status_code != 429 and resp.status_code < 500):
+                    await self._raise_for_status(resp)
+                    return resp
+            await self._sleep(wait)
+        raise AssertionError("unreachable")
+
+    async def _get_json(self, url: str, params: dict | None = None) -> Any:
+        resp = await self._get(url, params)
+        try:
+            return resp.json()
+        except ValueError as e:
+            raise APIError("claude.ai returned a response that is not JSON.") from e
 
     # --- Bootstrap ---
 
@@ -152,6 +209,22 @@ class ClaudeAPIClient:
         config = load_config()
         config["org_id"] = self._org_id
         save_config(config)
+
+    # --- Organizations ---
+
+    async def list_organizations(self) -> list[Organization]:
+        """Organizations of the account that can hold conversations."""
+        data = await self._get_json("/api/bootstrap")
+        # An invalid session yields 200 with a null account.
+        account = data.get("account")
+        if not account:
+            raise AuthError("Session expired or invalid. Run: claude-project auth login")
+        orgs = [
+            Organization.from_api(m["organization"])
+            for m in account.get("memberships") or []
+            if m.get("organization")
+        ]
+        return [o for o in orgs if o.can_chat]
 
     # --- Projects ---
 
@@ -241,6 +314,58 @@ class ClaudeAPIClient:
         await self._raise_for_status(resp)
 
     # --- Conversations ---
+
+    async def list_conversations(
+        self, org_id: str | None = None, limit: int | None = None
+    ) -> list[Conversation]:
+        """List conversations, whether or not they belong to a project."""
+        url = self._org_url("chat_conversations", org_id)
+        found: dict[str, Conversation] = {}
+
+        async def fetch(params: dict | None) -> tuple[int, int]:
+            """Return (items received, items not seen before)."""
+            data = await self._get_json(url, params)
+            items = data.get("data") if isinstance(data, dict) else data
+            if not isinstance(items, list):
+                raise APIError("Unexpected response when listing conversations.")
+            before = len(found)
+            for item in items:
+                conv = Conversation.from_api(item)
+                found.setdefault(conv.uuid, conv)
+            return len(items), len(found) - before
+
+        offset = 0
+        while limit is None or len(found) < limit:
+            received, new = await fetch({"limit": _CONVERSATION_PAGE_SIZE, "offset": offset})
+            if not received:
+                break
+            if not new:
+                # The server ignored `offset`. Ask once without paging, so a
+                # capped first page is not mistaken for the full list.
+                await fetch(None)
+                break
+            offset += received
+        return list(found.values())[:limit]
+
+    async def get_conversation(self, conversation_id: str, org_id: str | None = None) -> dict:
+        """Return the raw conversation: all branches, with tool calls."""
+        data = await self._get_json(
+            self._org_url(f"chat_conversations/{conversation_id}", org_id),
+            {"tree": "True", "rendering_mode": "messages", "render_all_tools": "true"},
+        )
+        if not isinstance(data, dict) or not isinstance(data.get("chat_messages"), list):
+            raise APIError(f"Unexpected response for conversation {conversation_id}.")
+        return data
+
+    async def download_file(
+        self, conversation_id: str, path: str, org_id: str | None = None
+    ) -> bytes:
+        """Download a file from the conversation's sandbox."""
+        resp = await self._get(
+            self._org_url(f"conversations/{conversation_id}/wiggle/download-file", org_id),
+            {"path": path},
+        )
+        return resp.content
 
     async def create_conversation(
         self, project_uuid: str, model: str = "claude-sonnet-4-6"

@@ -6,6 +6,7 @@ import json
 from typing import Any
 
 from rich.console import Console
+from rich.markup import escape
 from rich.panel import Panel
 from rich.table import Table
 
@@ -33,7 +34,7 @@ def render_table(rows: list[dict], columns: list[str], title: str = "") -> None:
     for col in columns:
         table.add_column(col, style="cyan" if col in ("uuid", "id") else None)
     for row in rows:
-        table.add_row(*[str(row.get(col, "")) for col in columns])
+        table.add_row(*[escape(str(row.get(col, ""))) for col in columns])
     console.print(table)
 
 
@@ -43,8 +44,8 @@ def render_detail(data: dict, title: str = "") -> None:
     for k, v in data.items():
         if isinstance(v, str) and len(v) > 200:
             v = v[:200] + "..."
-        lines.append(f"[bold]{k}:[/bold] {v}")
-    console.print(Panel("\n".join(lines), title=title))
+        lines.append(f"[bold]{k}:[/bold] {escape(str(v))}")
+    console.print(Panel("\n".join(lines), title=escape(title)))
 
 
 def render(

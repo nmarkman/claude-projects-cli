@@ -23,6 +23,10 @@ class AuthError(CLIError):
     exit_code = 2
 
 
+class AccessDeniedError(AuthError):
+    """HTTP 403: either a bad session or no access to this one resource."""
+
+
 class NotFoundError(CLIError):
     """Resource not found."""
 
@@ -39,3 +43,11 @@ class APIError(CLIError):
     """General API error."""
 
     exit_code = 5
+
+    def __init__(self, message: str, status: int | None = None):
+        super().__init__(message)
+        self.status = status
+
+
+class NetworkError(APIError):
+    """claude.ai could not be reached at all."""
